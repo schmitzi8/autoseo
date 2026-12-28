@@ -2,6 +2,8 @@
 # Only DOMAIN is configurable via .env; everything else is configured in the admin panel.
 # Self-hosting without building from source? See deploy/docker-compose.yml — same shape, but pulls the
 # prebuilt image from GHCR (no build step) and bundles a Caddy reverse proxy. Guide: docs/SELF_HOSTING.md.
+# Production outside Coolify: set SERVICE_PASSWORD_POSTGRES in .env before the first start — the fallback password
+# below is public and only meant for local use.
 services:
   app:
     build:
