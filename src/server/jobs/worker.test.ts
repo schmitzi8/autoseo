@@ -115,8 +115,35 @@ describe("runOne", () => {
     expect(await getJob(job.id)).toMatchObject({ status: "queued", lastError: "Timed out after 0s" });
   });
 
+  it("still reports a real cancellation after the timeout with finishAfterTimeout", async () => {
+    const hold = gate();
+    let sawCancel: boolean | null = null;
+    const type = handler(
+      async (_p, ctx) => {
+        await hold.wait;
+        sawCancel = await ctx.isCancelled();
+      },
+      { timeoutMs: 10, finishAfterTimeout: true },
+    );
+    const job = await claim(type);
+    const run = runOne(job);
+    await new Promise((r) => setTimeout(r, 100));
+    await cancelJob(job.id);
+    hold.open();
+    await run;
+    expect(sawCancel).toBe(true);
+    expect(await getJob(job.id)).toMatchObject({ status: "cancelled" });
+  });
+
   it("gives up on a handler that never stops and does not retry it", async () => {
-    const type = handler(() => new Promise(() => {}), { timeoutMs: 10 });
+    let isCancelled!: () => Promise<boolean>;
+    const type = handler(
+      (_p, ctx) => {
+        isCancelled = ctx.isCancelled;
+        return new Promise(() => {});
+      },
+      { timeoutMs: 10, finishAfterTimeout: true },
+    );
     const job = await claim(type);
     // Shorten only the grace period (fake timers would also stop the database driver's own timers).
     const realSetTimeout = globalThis.setTimeout;
@@ -126,6 +153,10 @@ describe("runOne", () => {
     const row = await getJob(job.id);
     expect(row).toMatchObject({ status: "failed", attempts: 1 });
     expect(row!.lastError).toContain("did not stop");
+    expect(await isCancelled()).toBe(false);
+    // Retried from the admin panel: the old attempt has to stop.
+    await db.update(jobs).set({ status: "queued" }).where(eq(jobs.id, job.id));
+    expect(await isCancelled()).toBe(true);
   });
 });
 

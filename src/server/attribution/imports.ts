@@ -254,9 +254,12 @@ export async function runSourceImport(sourceId: string, isCancelled?: () => Prom
     const settings = await getAttributionSettings(row.projectId);
     let imported = 0;
     let merged = 0;
+    let stopped = false;
     for (const input of inputs) {
-      // Stopped early: leave `importSince` untouched so the next import fetches the rest.
-      if (await isCancelled?.()) return { imported, merged };
+      if (await isCancelled?.()) {
+        stopped = true;
+        break;
+      }
       const r = await ingestResponse(row.projectId, input, { sourceType: "integration", provider: row.provider, customChannels: settings.survey.channels });
       if (r.created) imported++;
       if (r.merged) merged++;
@@ -266,13 +269,12 @@ export async function runSourceImport(sourceId: string, isCancelled?: () => Prom
       projectId: row.projectId,
       provider: row.provider,
       mergeConfig: {
-        importSince: (newest ?? sinceDate(row)).toISOString(),
+        // Stopped early: keep the old start so the next import fetches the rest.
+        ...(stopped ? {} : { importSince: (newest ?? sinceDate(row)).toISOString() }),
         eventCount: prevCount + imported,
         ...(imported ? { lastEventAt: new Date().toISOString() } : {}),
       },
-      lastSyncAt: new Date(),
-      lastError: null,
-      status: "connected",
+      ...(stopped ? {} : { lastSyncAt: new Date(), lastError: null, status: "connected" as const }),
     });
     return { imported, merged };
   } catch (err) {

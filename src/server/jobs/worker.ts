@@ -3,7 +3,7 @@ import os from "node:os";
 import { Cron } from "croner";
 import { rawSql } from "@/server/db/client";
 import { getSetting } from "@/server/settings";
-import { claimJobs, completeJob, deferJob, failJob, heartbeatJob, ownsJob, recoverStaleJobs, setJobProgress, type JobRow } from "./queue";
+import { claimJobs, completeJob, deferJob, failJob, getJob, heartbeatJob, ownsJob, recoverStaleJobs, setJobProgress, type JobRow } from "./queue";
 import { getHandlers, getSchedules } from "./define";
 import { JobDeferredError, type Schedule } from "./types";
 import "./registry";
@@ -38,6 +38,7 @@ export async function runOne(job: JobRow) {
   const started = Date.now();
   const timeoutMs = handler.timeoutMs ?? 15 * 60_000;
   let timedOut = false;
+  let gaveUp = false;
   let retryable = handler.retryable !== false;
   // Heartbeat: keeps `locked_at` fresh so stale-job recovery only picks up jobs whose worker died.
   const heartbeat = setInterval(() => {
@@ -47,7 +48,12 @@ export async function runOne(job: JobRow) {
     const work = handler.run(job.payload as never, {
       job,
       progress: (p) => setJobProgress(job, p),
-      isCancelled: async () => (timedOut ? !handler.finishAfterTimeout : !(await ownsJob(job))),
+      isCancelled: async () => {
+        if (timedOut && !handler.finishAfterTimeout) return true;
+        if (await ownsJob(job)) return false;
+        // Given up on: the job is "failed" because of the timeout, not because somebody stopped or retried it.
+        return !(gaveUp && (await getJob(job.id))?.status === "failed");
+      },
       log: (...args) => console.info(`[job:${job.type}:${job.id}]`, ...args),
     });
     if (!(await settlesWithin(work, timeoutMs))) {
@@ -55,6 +61,7 @@ export async function runOne(job: JobRow) {
       const message = `Timed out after ${Math.round(timeoutMs / 1000)}s`;
       // The handler may still write: keep the job and its slot until it has stopped, so a retry can't overlap.
       if (await settlesWithin(work, STOP_GRACE_MS)) throw new Error(message);
+      gaveUp = true;
       retryable = false;
       throw new Error(`${message} and did not stop — not retried because it may still be writing`);
     }

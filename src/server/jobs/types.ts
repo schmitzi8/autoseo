@@ -16,7 +16,7 @@ export type JobHandler<P = Record<string, unknown>> = {
   /** Per-attempt timeout in ms (default 15 min). */
   timeoutMs?: number;
   /**
-   * Keeps `isCancelled` false after a timeout, for handlers that would lose all their work by stopping. They finish in
+   * A timeout alone does not turn `isCancelled` true, for handlers that would lose all their work by stopping. They finish in
    * the background and are never retried in parallel.
    */
   finishAfterTimeout?: boolean;
