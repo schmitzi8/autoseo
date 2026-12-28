@@ -14,6 +14,7 @@ defineJob<{ reportId: string }>({
   type: "reports.generate_html",
   concurrency: 2,
   timeoutMs: 20 * 60_000,
+  finishAfterTimeout: true,
   retryable: false,
   run: async ({ reportId }, ctx) => {
     await ctx.progress({ step: "writing" });

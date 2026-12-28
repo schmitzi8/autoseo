@@ -243,7 +243,7 @@ export function isImportProvider(provider: string) {
 }
 
 /** Runs an API import for a connected source (called from the job handler). */
-export async function runSourceImport(sourceId: string): Promise<{ imported: number; merged: number }> {
+export async function runSourceImport(sourceId: string, isCancelled?: () => Promise<boolean>): Promise<{ imported: number; merged: number }> {
   const row = await getSourceById(sourceId);
   if (!row || row.status === "disconnected") return { imported: 0, merged: 0 };
   const pull = PULLERS[row.provider];
@@ -255,6 +255,8 @@ export async function runSourceImport(sourceId: string): Promise<{ imported: num
     let imported = 0;
     let merged = 0;
     for (const input of inputs) {
+      // Stopped early: leave `importSince` untouched so the next import fetches the rest.
+      if (await isCancelled?.()) return { imported, merged };
       const r = await ingestResponse(row.projectId, input, { sourceType: "integration", provider: row.provider, customChannels: settings.survey.channels });
       if (r.created) imported++;
       if (r.merged) merged++;
