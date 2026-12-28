@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/server/db/client";
 import { jobs } from "@/server/db/schema";
@@ -73,13 +74,29 @@ export async function cancelJob(id: string) {
     .where(and(eq(jobs.id, id), inArray(jobs.status, ["queued", "running"])));
 }
 
-export async function setJobProgress(id: string, progress: Record<string, unknown>) {
-  await db.update(jobs).set({ progress }).where(eq(jobs.id, id));
+/** Matches the job only while this claimed attempt still owns it (not cancelled, timed out or claimed again). */
+function ownedAttempt(job: JobRow) {
+  return and(eq(jobs.id, job.id), eq(jobs.status, "running"), eq(jobs.lockedBy, job.lockedBy ?? ""));
+}
+
+export async function ownsJob(job: JobRow): Promise<boolean> {
+  const rows = await db.select({ id: jobs.id }).from(jobs).where(ownedAttempt(job)).limit(1);
+  return rows.length > 0;
+}
+
+export async function heartbeatJob(job: JobRow) {
+  await db.update(jobs).set({ lockedAt: new Date() }).where(ownedAttempt(job));
+}
+
+export async function setJobProgress(job: JobRow, progress: Record<string, unknown>) {
+  await db.update(jobs).set({ progress }).where(ownedAttempt(job));
 }
 
 /** Atomically claims up to `limit` due jobs of the given types for this worker. */
 export async function claimJobs(workerId: string, types: string[], limit: number): Promise<JobRow[]> {
   if (!types.length || limit <= 0) return [];
+  // Unique per claim: an earlier attempt of the same job in the same process must not pass as the owner.
+  const lockedBy = `${workerId}:${randomUUID()}`;
   const typeList = sql.join(
     types.map((t) => sql`${t}`),
     sql`, `,
@@ -94,7 +111,7 @@ export async function claimJobs(workerId: string, types: string[], limit: number
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
-    UPDATE jobs SET status = 'running', locked_by = ${workerId}, locked_at = now(),
+    UPDATE jobs SET status = 'running', locked_by = ${lockedBy}, locked_at = now(),
       started_at = COALESCE(started_at, now()), attempts = attempts + 1, updated_at = now()
     FROM picked
     WHERE jobs.id = picked.id
@@ -104,11 +121,11 @@ export async function claimJobs(workerId: string, types: string[], limit: number
   return db.select().from(jobs).where(inArray(jobs.id, ids));
 }
 
-export async function completeJob(id: string, result: unknown) {
+export async function completeJob(job: JobRow, result: unknown) {
   await db
     .update(jobs)
     .set({ status: "succeeded", result: result ?? null, finishedAt: new Date(), lockedBy: null, lastError: null })
-    .where(eq(jobs.id, id));
+    .where(ownedAttempt(job));
 }
 
 export async function failJob(job: JobRow, error: unknown, retryable = true) {
@@ -122,7 +139,7 @@ export async function failJob(job: JobRow, error: unknown, retryable = true) {
         ? { status: "queued", runAt: new Date(Date.now() + backoffMs), lockedBy: null, lastError: message }
         : { status: "failed", finishedAt: new Date(), lockedBy: null, lastError: message },
     )
-    .where(eq(jobs.id, job.id));
+    .where(ownedAttempt(job));
 }
 
 /** Puts a running job back in the queue until `runAt` without using up one of its attempts. */
@@ -130,7 +147,7 @@ export async function deferJob(job: JobRow, runAt: Date, reason: string) {
   await db
     .update(jobs)
     .set({ status: "queued", runAt, lockedBy: null, lockedAt: null, attempts: sql`greatest(${jobs.attempts} - 1, 0)`, lastError: reason })
-    .where(and(eq(jobs.id, job.id), eq(jobs.status, "running")));
+    .where(ownedAttempt(job));
 }
 
 /** Re-queues jobs whose worker died (locked for too long). */

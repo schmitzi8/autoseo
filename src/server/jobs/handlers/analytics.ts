@@ -31,6 +31,7 @@ defineJob<{ projectId: string; provider: TrafficProvider; full?: boolean }>({
   type: "analytics.traffic.sync",
   concurrency: 2,
   timeoutMs: 30 * 60_000,
+  finishAfterTimeout: true,
   run: (payload, ctx) => syncTraffic(payload, ctx),
 });
 
@@ -39,6 +40,7 @@ defineJob<{ uploadId: string }>({
   type: "analytics.logs.process",
   concurrency: 1,
   timeoutMs: 60 * 60_000,
+  finishAfterTimeout: true,
   retryable: false,
   run: (payload, ctx) => processLogUpload(payload, ctx),
 });
